@@ -1,0 +1,39 @@
+
+name: DevOps CI Pipeline
+
+on:
+  pull_request:
+    branches:
+      - main
+
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Project
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Check README
+        run: test -s README.md
+
+      - name: Check File Formatting
+        run: git diff --check
+
+      - name: Validate Project Details
+        run: |
+          if [ -f project-details.txt ]; then
+            test -s project-details.txt
+            grep -q "Project:" project-details.txt
+            echo "Project details validation passed!"
+          else
+            echo "Project details file not added yet."
+          fi
