@@ -1,16 +1,49 @@
-name: Build and Deploy Angular to IIS
+name: DevOps CI/CD Pipeline
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
-  build-and-deploy:
+  validate:
+    name: Validate Project
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Check README
+        run: test -s README.md
+
+      - name: Check File Formatting
+        run: git diff --check
+
+      - name: Validate Project Details
+        run: |
+          if [ -f project-details.txt ]; then
+            test -s project-details.txt
+            grep -q "Project:" project-details.txt
+            echo "Project details validation passed!"
+          else
+            echo "Project details file not added yet."
+          fi
+
+  deploy-iis:
+    name: Build and Redeploy to IIS
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, windows]
 
     steps:
-      - name: Checkout code
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -24,7 +57,8 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
-- name: Publish artifact to IIS folder
+
+      - name: Publish to IIS and ensure web.config
         shell: pwsh
         run: |
           $publishDir = "E:\inetpub\apps\sample-ui"
@@ -38,35 +72,38 @@ jobs:
 
           New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
 
+          # Mirror built files into IIS while preserving web.config
           robocopy $sourceDir $publishDir /MIR /XF web.config /NFL /NDL /NJH /NJS
           if ($LASTEXITCODE -ge 8) {
             throw "robocopy failed with exit code $LASTEXITCODE"
           }
 
+          # Write SPA rewrite web.config using clean XML lines (no here-string YAML issues)
           $webConfig = Join-Path $publishDir "web.config"
           if (-not (Test-Path $webConfig)) {
-            $xml = @'
-<?xml version="1.0" encoding="utf-8"?>
-<configuration>
-  <system.webServer>
-    <rewrite>
-      <rules>
-        <rule name="Angular Routes" stopProcessing="true">
-          <match url=".*" />
-          <conditions logicalGrouping="MatchAll">
-            <add input="{REQUEST_FILENAME}" matchType="IsFile" negate="true" />
-            <add input="{REQUEST_FILENAME}" matchType="IsDirectory" negate="true" />
-          </conditions>
-          <action type="Rewrite" url="/index.html" />
-        </rule>
-      </rules>
-    </rewrite>
-  </system.webServer>
-</configuration>
-'@
-            Set-Content -Path $webConfig -Value $xml -Encoding UTF8
+            $lines = @(
+              '<?xml version="1.0" encoding="utf-8"?>'
+              '<configuration>'
+              '  <system.webServer>'
+              '    <rewrite>'
+              '      <rules>'
+              '        <rule name="Angular Routes" stopProcessing="true">'
+              '          <match url=".*" />'
+              '          <conditions logicalGrouping="MatchAll">'
+              '            <add input="{REQUEST_FILENAME}" matchType="IsFile" negate="true" />'
+              '            <add input="{REQUEST_FILENAME}" matchType="IsDirectory" negate="true" />'
+              '          </conditions>'
+              '          <action type="Rewrite" url="/index.html" />'
+              '        </rule>'
+              '      </rules>'
+              '    </rewrite>'
+              '  </system.webServer>'
+              '</configuration>'
+            )
+            Set-Content -Path $webConfig -Value $lines -Encoding UTF8
           }
-      - name: Recycle IIS App Pool (if used)
+
+      - name: Recycle IIS App Pool
         shell: pwsh
         run: |
           Import-Module WebAdministration
